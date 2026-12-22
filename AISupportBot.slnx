@@ -1,0 +1,5 @@
+<Solution>
+  <Folder Name="/Src/">
+    <Project Path="Src/AISupportBot.API/AISupportBot.API.csproj" />
+  </Folder>
+</Solution>
