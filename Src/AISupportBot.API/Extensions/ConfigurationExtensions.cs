@@ -1,0 +1,35 @@
+using AISupportBot.API.Configuration;
+
+namespace AISupportBot.API.Extensions;
+
+public static class ConfigurationExtensions
+{
+    public static IServiceCollection AddAppSettings(this IServiceCollection services)
+    {
+        services
+            .AddOptions<GoogleSettings>()
+            .BindConfiguration(GoogleSettings.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+
+        services
+            .AddOptions<MongoSettings>()
+            .BindConfiguration(MongoSettings.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+
+        services
+            .AddOptions<AiSettings>()
+            .BindConfiguration(AiSettings.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+
+        services
+            .AddOptions<DashboardSettings>()
+            .BindConfiguration(DashboardSettings.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+
+        return services;
+    }
+}
