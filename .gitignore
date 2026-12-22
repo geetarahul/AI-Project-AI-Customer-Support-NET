@@ -429,3 +429,6 @@ FodyWeavers.xsd
 .env
 .env.*
 !.env.example
+
+# VS Code workspace files
+*.code-workspace
