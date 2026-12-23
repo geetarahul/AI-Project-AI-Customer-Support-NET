@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 
-namespace AISupportBot.API.Configuration;
+namespace AISupportBot.Application.Configuration;
 
 public sealed record DashboardSettings
 {

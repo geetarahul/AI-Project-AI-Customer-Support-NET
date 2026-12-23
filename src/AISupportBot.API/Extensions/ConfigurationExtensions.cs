@@ -1,4 +1,4 @@
-using AISupportBot.API.Configuration;
+using AISupportBot.Application.Configuration;
 
 namespace AISupportBot.API.Extensions;
 

@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using Microsoft.Extensions.Configuration;
 
-namespace AISupportBot.API.Configuration;
+namespace AISupportBot.Application.Configuration;
 
 public sealed record AiSettings
 {

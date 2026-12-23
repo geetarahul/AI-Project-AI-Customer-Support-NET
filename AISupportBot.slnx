@@ -1,5 +1,11 @@
 <Solution>
-  <Folder Name="/Src/">
-    <Project Path="Src/AISupportBot.API/AISupportBot.API.csproj" />
+  <Folder Name="/src/">
+    <Project Path="src/AISupportBot.API/AISupportBot.API.csproj" />
+    <Project Path="src/AISupportBot.Application/AISupportBot.Application.csproj" />
+    <Project Path="src/AISupportBot.Infrastructure/AISupportBot.Infrastructure.csproj" />
+    <Project Path="src/AISupportBot.Scripts/AISupportBot.Scripts.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AISupportBot.UnitTests/AISupportBot.UnitTests.csproj" />
   </Folder>
 </Solution>

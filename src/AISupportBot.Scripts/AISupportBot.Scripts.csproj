@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <EnableSourceLink>false</EnableSourceLink>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AISupportBot.Application\AISupportBot.Application.csproj" />
+    <ProjectReference Include="..\AISupportBot.Infrastructure\AISupportBot.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>

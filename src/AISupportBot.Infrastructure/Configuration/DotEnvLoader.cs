@@ -1,4 +1,4 @@
-namespace AISupportBot.API.Configuration;
+namespace AISupportBot.Infrastructure.Configuration;
 
 public static class DotEnvLoader
 {
