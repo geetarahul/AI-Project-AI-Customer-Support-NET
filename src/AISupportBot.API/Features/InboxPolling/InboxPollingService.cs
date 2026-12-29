@@ -16,6 +16,7 @@ public sealed class InboxPollingService(
     private const string ProcessedLabelKey = "InboxPolling:ProcessedLabel";
     private const string PollIntervalSecondsKey = "InboxPolling:PollIntervalSeconds";
     private const string MaxResultsKey = "InboxPolling:MaxResults";
+    private const string MaxAgeDaysKey = "InboxPolling:MaxAgeDays";
     private const string SpamLabelIdKey = "InboxPolling:SpamLabelId";
     private const string UnprocessedQueryTemplateKey = "InboxPolling:UnprocessedQueryTemplate";
     private const string NoReplyTokensKey = "InboxPolling:NoReplyTokens";
@@ -44,11 +45,17 @@ public sealed class InboxPollingService(
         {
             var processedLabel = await settingsHandler.GetAsync<string>(ProcessedLabelKey, ct);
             var maxResults = await settingsHandler.GetAsync<int>(MaxResultsKey, ct);
+            var maxAgeDays = await settingsHandler.GetAsync<int>(MaxAgeDaysKey, ct);
             var spamLabelId = await settingsHandler.GetAsync<string>(SpamLabelIdKey, ct);
             var queryTemplate = await settingsHandler.GetAsync<string>(UnprocessedQueryTemplateKey, ct);
             var noReplyTokens = await settingsHandler.GetAsync<List<string>>(NoReplyTokensKey, ct);
 
             var query = string.Format(queryTemplate, processedLabel);
+            if (maxAgeDays >= 0)
+            {
+                var afterDate = DateTimeOffset.UtcNow.Date.AddDays(-maxAgeDays).ToString("yyyy/MM/dd");
+                query = $"{query} after:{afterDate}";
+            }
 
             await using var scope = scopeFactory.CreateAsyncScope();
             var gmailClient = scope.ServiceProvider.GetRequiredService<IGmailClient>();

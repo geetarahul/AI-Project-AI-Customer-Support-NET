@@ -163,6 +163,7 @@ public sealed class InboxPollingServiceTests
             ["InboxPolling:ProcessedLabel"] = "Bot/Processed",
             ["InboxPolling:PollIntervalSeconds"] = 60,
             ["InboxPolling:MaxResults"] = 20,
+            ["InboxPolling:MaxAgeDays"] = 0,
             ["InboxPolling:SpamLabelId"] = "SPAM",
             ["InboxPolling:UnprocessedQueryTemplate"] = "is:unread -in:spam -label:\"{0}\"",
             ["InboxPolling:NoReplyTokens"] = DefaultNoReplyTokens.ToList()
