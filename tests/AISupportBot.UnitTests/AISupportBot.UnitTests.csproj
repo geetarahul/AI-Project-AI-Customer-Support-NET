@@ -16,6 +16,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\AISupportBot.Application\AISupportBot.Application.csproj" />
+    <ProjectReference Include="..\..\src\AISupportBot.API\AISupportBot.API.csproj" />
   </ItemGroup>
 
 </Project>
