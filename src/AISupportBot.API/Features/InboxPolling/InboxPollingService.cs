@@ -1,11 +1,15 @@
 using AISupportBot.Application.Common.Interfaces;
+using AISupportBot.Infrastructure.Mongo.Documents;
+using AISupportBot.Infrastructure.Mongo.Repositories;
 using Google.Apis.Gmail.v1.Data;
 
 namespace AISupportBot.API.Features.InboxPolling;
 
 public sealed class InboxPollingService(
     IServiceScopeFactory scopeFactory,
-    IInboxMessageRepository inboxMessageRepository,
+    IEventRepository eventRepository,
+    ITicketRepository ticketRepository,
+    IMessageRepository messageRepository,
     ISettingsHandler settingsHandler,
     ILogger<InboxPollingService> logger) : BackgroundService
 {
@@ -93,10 +97,25 @@ public sealed class InboxPollingService(
     {
         try
         {
+            var existingEvent = await eventRepository.GetByGmailMessageIdAsync(messageId, ct);
+
+            if (existingEvent is { Status: EventStatus.Processed or EventStatus.Skipped })
+            {
+                logger.LogInformation(
+                    "Skipping already handled message {MessageId} (Status: {Status}).",
+                    messageId,
+                    existingEvent.Status);
+                return false;
+            }
+
+            await eventRepository.BeginProcessingAsync(messageId, ct);
+
             var message = await gmailClient.GetMessageAsync(messageId, ct);
 
             if (message.LabelIds?.Contains(spamLabelId, StringComparer.OrdinalIgnoreCase) == true)
             {
+                await eventRepository.MarkStatusAsync(messageId, EventStatus.Skipped, error: "spam", ct);
+                await gmailClient.AddLabelAsync(messageId, processedLabel, ct);
                 logger.LogInformation("Skipping spam message {MessageId}.", messageId);
                 return false;
             }
@@ -107,29 +126,47 @@ public sealed class InboxPollingService(
             var subject = GetHeader(headers, "Subject") ?? "(no subject)";
             var canReply = !IsNoReplySender(replyTo ?? from, noReplyTokens);
 
+            if (!canReply)
+            {
+                await eventRepository.MarkStatusAsync(messageId, EventStatus.Skipped, error: "no-reply sender", ct);
+                await gmailClient.AddLabelAsync(messageId, processedLabel, ct);
+                logger.LogInformation("Skipping no-reply message {MessageId} from {From}.", messageId, from);
+                return false;
+            }
+
             var receivedAtUtc = message.InternalDate.HasValue
                 ? DateTimeOffset.FromUnixTimeMilliseconds(message.InternalDate.Value)
                 : DateTimeOffset.UtcNow;
 
-            var document = new InboxMessageDocument(
-                Id: message.Id,
-                ThreadId: message.ThreadId ?? message.Id,
-                From: from,
-                ReplyTo: replyTo,
-                Subject: subject,
-                Snippet: message.Snippet ?? string.Empty,
-                CanReply: canReply,
-                ReceivedAtUtc: receivedAtUtc,
-                SavedAtUtc: DateTimeOffset.UtcNow);
+            var threadId = message.ThreadId ?? message.Id;
 
-            await inboxMessageRepository.UpsertAsync(document, ct);
+            var ticket = await ticketRepository.UpsertByThreadAsync(
+                gmailThreadId: threadId,
+                customerEmail: from,
+                subject: subject,
+                createdAt: receivedAtUtc,
+                ct: ct);
+
+            await messageRepository.UpsertAsync(
+                new MessageDocument
+                {
+                    TicketId = ticket.Id!,
+                    GmailMessageId = message.Id,
+                    Direction = MessageDirection.In,
+                    FromAddress = from,
+                    Body = message.Snippet ?? string.Empty,
+                    CreatedAt = receivedAtUtc
+                },
+                ct);
+
+            await eventRepository.MarkStatusAsync(messageId, EventStatus.Processed, error: null, ct);
             await gmailClient.AddLabelAsync(messageId, processedLabel, ct);
 
             logger.LogInformation(
-                "Saved message {MessageId} from {From} (CanReply: {CanReply}) and labeled as '{Label}'.",
+                "Processed message {MessageId} into ticket {TicketId} from {From} and labeled as '{Label}'.",
                 messageId,
+                ticket.Id,
                 from,
-                canReply,
                 processedLabel);
 
             return true;
@@ -140,8 +177,21 @@ public sealed class InboxPollingService(
         }
         catch (Exception ex)
         {
+            await TryMarkEventFailedAsync(messageId, ex.Message, ct);
             logger.LogError(ex, "Failed to handle message {MessageId}. It will be retried on the next poll.", messageId);
             return false;
+        }
+    }
+
+    private async Task TryMarkEventFailedAsync(string messageId, string error, CancellationToken ct)
+    {
+        try
+        {
+            await eventRepository.MarkStatusAsync(messageId, EventStatus.Failed, error, ct);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to record error status for event {MessageId}.", messageId);
         }
     }
 

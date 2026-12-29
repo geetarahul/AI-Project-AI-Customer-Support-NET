@@ -24,6 +24,10 @@ await using var app = builder.Build();
 var settingsHandler = app.Services.GetRequiredService<AISupportBot.Application.Common.Interfaces.ISettingsHandler>();
 await settingsHandler.SeedDefaultsAsync();
 
+// Ensure MongoDB collections and indexes exist for Events, Tickets, Messages, and KnowledgeBase
+var schemaInitializer = app.Services.GetRequiredService<MongoSchemaInitializer>();
+await schemaInitializer.EnsureIndexesAsync();
+
 // Map feature endpoints
 app.MapHealthEndpoints();
 if (app.Environment.IsDevelopment())

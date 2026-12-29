@@ -1,5 +1,7 @@
 using AISupportBot.API.Features.InboxPolling;
 using AISupportBot.Application.Common.Interfaces;
+using AISupportBot.Infrastructure.Mongo.Documents;
+using AISupportBot.Infrastructure.Mongo.Repositories;
 using Google.Apis.Gmail.v1.Data;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -30,15 +32,19 @@ public sealed class InboxPollingServiceTests
         var gmail = new FakeGmailClient(["m1"]);
         gmail.Messages["m1"] = CreateMessage("m1", "t1", "customer@example.com", "Help needed");
 
-        var repo = new FakeInboxMessageRepository();
-        var sut = CreateService(gmail, repo);
+        var events = new FakeEventRepository();
+        var tickets = new FakeTicketRepository();
+        var messages = new FakeMessageRepository();
+        var sut = CreateService(gmail, events, tickets, messages);
 
         var processed = await sut.PollInboxAsync(CancellationToken.None);
 
         Assert.Equal(1, processed);
-        Assert.Single(repo.Saved);
-        Assert.Equal("m1", repo.Saved[0].Id);
-        Assert.True(repo.Saved[0].CanReply);
+        Assert.Single(tickets.Tickets);
+        Assert.Single(messages.Saved);
+        Assert.Equal("m1", messages.Saved[0].GmailMessageId);
+        Assert.Equal(MessageDirection.In, messages.Saved[0].Direction);
+        Assert.Equal(EventStatus.Processed, events.Events["m1"].Status);
         Assert.Equal([("m1", "Bot/Processed")], gmail.LabeledMessages);
     }
 
@@ -48,29 +54,36 @@ public sealed class InboxPollingServiceTests
         var gmail = new FakeGmailClient(["spam1"]);
         gmail.Messages["spam1"] = CreateMessage("spam1", "t1", "spam@example.com", "Win!", labelIds: ["SPAM"]);
 
-        var repo = new FakeInboxMessageRepository();
-        var sut = CreateService(gmail, repo);
+        var events = new FakeEventRepository();
+        var tickets = new FakeTicketRepository();
+        var messages = new FakeMessageRepository();
+        var sut = CreateService(gmail, events, tickets, messages);
 
         var processed = await sut.PollInboxAsync(CancellationToken.None);
 
         Assert.Equal(0, processed);
-        Assert.Empty(repo.Saved);
-        Assert.Empty(gmail.LabeledMessages);
+        Assert.Empty(messages.Saved);
+        Assert.Equal(EventStatus.Skipped, events.Events["spam1"].Status);
+        Assert.Equal([("spam1", "Bot/Processed")], gmail.LabeledMessages);
     }
 
     [Fact]
-    public async Task PollInboxAsync_MarksNoReplyMessageAsCannotReply()
+    public async Task PollInboxAsync_SkipsNoReplyMessage()
     {
         var gmail = new FakeGmailClient(["nr1"]);
         gmail.Messages["nr1"] = CreateMessage("nr1", "t1", "no-reply@example.com", "Receipt");
 
-        var repo = new FakeInboxMessageRepository();
-        var sut = CreateService(gmail, repo);
+        var events = new FakeEventRepository();
+        var tickets = new FakeTicketRepository();
+        var messages = new FakeMessageRepository();
+        var sut = CreateService(gmail, events, tickets, messages);
 
         var processed = await sut.PollInboxAsync(CancellationToken.None);
 
-        Assert.Equal(1, processed);
-        Assert.False(repo.Saved[0].CanReply);
+        Assert.Equal(0, processed);
+        Assert.Empty(messages.Saved);
+        Assert.Equal(EventStatus.Skipped, events.Events["nr1"].Status);
+        Assert.Equal([("nr1", "Bot/Processed")], gmail.LabeledMessages);
     }
 
     [Fact]
@@ -80,18 +93,26 @@ public sealed class InboxPollingServiceTests
         gmail.Messages["bad1"] = CreateMessage("bad1", "t1", "a@example.com", "Fail");
         gmail.Messages["good2"] = CreateMessage("good2", "t2", "b@example.com", "Pass");
 
-        var repo = new FakeInboxMessageRepository { FailOnId = "bad1" };
-        var sut = CreateService(gmail, repo);
+        var events = new FakeEventRepository();
+        var tickets = new FakeTicketRepository();
+        var messages = new FakeMessageRepository { FailOnId = "bad1" };
+        var sut = CreateService(gmail, events, tickets, messages);
 
         var processed = await sut.PollInboxAsync(CancellationToken.None);
 
         Assert.Equal(1, processed);
-        Assert.Single(repo.Saved);
-        Assert.Equal("good2", repo.Saved[0].Id);
+        Assert.Single(messages.Saved);
+        Assert.Equal("good2", messages.Saved[0].GmailMessageId);
+        Assert.Equal(EventStatus.Failed, events.Events["bad1"].Status);
+        Assert.Equal(EventStatus.Processed, events.Events["good2"].Status);
         Assert.Equal([("good2", "Bot/Processed")], gmail.LabeledMessages);
     }
 
-    private static InboxPollingService CreateService(FakeGmailClient gmail, FakeInboxMessageRepository repo)
+    private static InboxPollingService CreateService(
+        FakeGmailClient gmail,
+        IEventRepository events,
+        ITicketRepository tickets,
+        IMessageRepository messages)
     {
         var services = new ServiceCollection();
         services.AddScoped<IGmailClient>(_ => gmail);
@@ -99,7 +120,9 @@ public sealed class InboxPollingServiceTests
 
         return new InboxPollingService(
             provider.GetRequiredService<IServiceScopeFactory>(),
-            repo,
+            events,
+            tickets,
+            messages,
             new FakeSettingsHandler(),
             NullLogger<InboxPollingService>.Instance);
     }
@@ -151,14 +174,91 @@ public sealed class InboxPollingServiceTests
         public Task SeedDefaultsAsync(CancellationToken ct = default) => Task.CompletedTask;
     }
 
-    private sealed class FakeInboxMessageRepository : IInboxMessageRepository
+    private sealed class FakeEventRepository : IEventRepository
+    {
+        public Dictionary<string, EventDocument> Events { get; } = [];
+
+        public Task<EventDocument?> GetByGmailMessageIdAsync(string gmailMessageId, CancellationToken ct = default)
+            => Task.FromResult(Events.GetValueOrDefault(gmailMessageId));
+
+        public Task<EventDocument> BeginProcessingAsync(string gmailMessageId, CancellationToken ct = default)
+        {
+            if (!Events.TryGetValue(gmailMessageId, out var doc))
+            {
+                doc = new EventDocument { GmailMessageId = gmailMessageId, Status = EventStatus.Processing, Attempts = 1 };
+                Events[gmailMessageId] = doc;
+            }
+            else
+            {
+                doc.Status = EventStatus.Processing;
+                doc.Attempts++;
+            }
+
+            return Task.FromResult(doc);
+        }
+
+        public Task MarkStatusAsync(string gmailMessageId, EventStatus status, string? error = null, CancellationToken ct = default)
+        {
+            var doc = Events[gmailMessageId];
+            doc.Status = status;
+            doc.Error = error;
+            doc.ProcessedAt = DateTimeOffset.UtcNow;
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeTicketRepository : ITicketRepository
+    {
+        public Dictionary<string, TicketDocument> Tickets { get; } = [];
+
+        public Task<TicketDocument?> GetByGmailThreadIdAsync(string gmailThreadId, CancellationToken ct = default)
+            => Task.FromResult(Tickets.GetValueOrDefault(gmailThreadId));
+
+        public Task<TicketDocument> UpsertByThreadAsync(
+            string gmailThreadId,
+            string customerEmail,
+            string subject,
+            DateTimeOffset createdAt,
+            CancellationToken ct = default)
+        {
+            if (!Tickets.TryGetValue(gmailThreadId, out var doc))
+            {
+                doc = new TicketDocument
+                {
+                    Id = $"ticket-{Tickets.Count + 1}",
+                    GmailThreadId = gmailThreadId,
+                    CustomerEmail = customerEmail,
+                    Subject = subject,
+                    CreatedAt = createdAt
+                };
+                Tickets[gmailThreadId] = doc;
+            }
+
+            doc.UpdatedAt = DateTimeOffset.UtcNow;
+            return Task.FromResult(doc);
+        }
+
+        public Task UpdateStatusAsync(string ticketId, TicketStatus status, string? proposedAction = null, CancellationToken ct = default)
+        {
+            var doc = Tickets.Values.First(x => x.Id == ticketId);
+            doc.Status = status;
+            doc.ProposedAction = proposedAction;
+            doc.UpdatedAt = DateTimeOffset.UtcNow;
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeMessageRepository : IMessageRepository
     {
         public string? FailOnId { get; init; }
-        public List<InboxMessageDocument> Saved { get; } = [];
+        public List<MessageDocument> Saved { get; } = [];
 
-        public Task UpsertAsync(InboxMessageDocument message, CancellationToken ct = default)
+        public Task<List<MessageDocument>> GetByTicketIdAsync(string ticketId, CancellationToken ct = default)
+            => Task.FromResult(Saved.Where(x => x.TicketId == ticketId).OrderBy(x => x.CreatedAt).ToList());
+
+        public Task UpsertAsync(MessageDocument message, CancellationToken ct = default)
         {
-            if (message.Id == FailOnId)
+            if (message.GmailMessageId == FailOnId)
             {
                 throw new InvalidOperationException("Simulated DB failure.");
             }

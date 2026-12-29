@@ -1,6 +1,8 @@
 using System.Reflection;
 using AISupportBot.Application.Common.Interfaces;
 using AISupportBot.Application.Configuration;
+using AISupportBot.Infrastructure.Mongo.Repositories;
+using AISupportBot.Infrastructure.Mongo.Repositories.Internals;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using MongoDB.Driver;
@@ -17,8 +19,12 @@ public static class MongoExtensions
             return new MongoClient(settings.DatabaseUrl);
         });
 
-        services.AddSingleton<IInboxMessageRepository, MongoInboxMessageRepository>();
         services.AddSingleton<ISettingsHandler, MongoSettingsHandler>();
+        services.AddSingleton<MongoSchemaInitializer>();
+        services.AddSingleton<IEventRepository, EventRepository>();
+        services.AddSingleton<ITicketRepository, TicketRepository>();
+        services.AddSingleton<IMessageRepository, MessageRepository>();
+        services.AddSingleton<IKnowledgeBaseRepository, KnowledgeBaseRepository>();
 
         return services;
     }
