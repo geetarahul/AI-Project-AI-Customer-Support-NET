@@ -22,29 +22,71 @@ public static class KnowledgeBaseSeeder
         var count = 0;
         foreach (var file in files)
         {
-            var section = Path.GetFileNameWithoutExtension(file);
-            var content = (await File.ReadAllTextAsync(file, ct)).Trim();
-            var title = ExtractTitle(content) ?? section;
+            var title = Path.GetFileNameWithoutExtension(file);
+            var markdown = await File.ReadAllTextAsync(file, ct);
+            var sections = ParseSections(markdown);
 
-            await repository.UpsertAsync(section, title, content, ct);
-            count++;
-        }
-
-        logger.LogInformation("Seeded {Count} knowledge base document(s) from '{Path}'.", count, directoryPath);
-        return count;
-    }
-
-    private static string? ExtractTitle(string markdown)
-    {
-        foreach (var line in markdown.Split('\n'))
-        {
-            var trimmed = line.Trim();
-            if (trimmed.StartsWith("# ", StringComparison.Ordinal))
+            if (sections.Count == 0)
             {
-                return trimmed[2..].Trim();
+                var content = NormalizeLineEndings(markdown).Trim();
+                if (content.Length > 0)
+                {
+                    await repository.UpsertAsync(title, title, content, ct);
+                    count++;
+                }
+
+                continue;
+            }
+
+            foreach (var (section, content) in sections)
+            {
+                await repository.UpsertAsync(section, title, content, ct);
+                count++;
             }
         }
 
-        return null;
+        logger.LogInformation("Seeded {Count} knowledge base section(s) from '{Path}'.", count, directoryPath);
+        return count;
     }
+
+    public static List<(string Section, string Content)> ParseSections(string markdown)
+    {
+        var result = new List<(string Section, string Content)>();
+        var normalized = NormalizeLineEndings(markdown);
+
+        string? currentSection = null;
+        var currentLines = new List<string>();
+
+        void Flush()
+        {
+            if (currentSection is null)
+                return;
+
+            var content = string.Join('\n', currentLines).Trim();
+            if (content.Length > 0)
+            {
+                result.Add((currentSection, content));
+            }
+        }
+
+        foreach (var line in normalized.Split('\n'))
+        {
+            if (line.StartsWith("## ", StringComparison.Ordinal))
+            {
+                Flush();
+                currentSection = line[3..].Trim();
+                currentLines.Clear();
+            }
+            else if (currentSection is not null)
+            {
+                currentLines.Add(line);
+            }
+        }
+
+        Flush();
+        return result;
+    }
+
+    private static string NormalizeLineEndings(string text)
+        => text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
 }
