@@ -3,6 +3,7 @@
   <ItemGroup>
     <PackageReference Include="Google.Apis.Gmail.v1" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" />
+    <PackageReference Include="MimeKit" />
   </ItemGroup>
 
 </Project>

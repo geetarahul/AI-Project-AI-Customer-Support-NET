@@ -41,11 +41,66 @@ public sealed class InboxPollingServiceTests
 
         Assert.Equal(1, processed);
         Assert.Single(tickets.Tickets);
-        Assert.Single(messages.Saved);
+        Assert.Equal(2, messages.Saved.Count);
         Assert.Equal("m1", messages.Saved[0].GmailMessageId);
         Assert.Equal(MessageDirection.In, messages.Saved[0].Direction);
+        Assert.Equal(MessageDirection.Out, messages.Saved[1].Direction);
+        Assert.Equal(messages.Saved[0].TicketId, messages.Saved[1].TicketId);
+        Assert.Single(gmail.SentReplies);
+        Assert.Equal("t1", gmail.SentReplies[0].ThreadId);
+        Assert.Equal("Re: Help needed", gmail.SentReplies[0].Subject);
         Assert.Equal(EventStatus.Processed, events.Events["m1"].Status);
         Assert.Equal([("m1", "Bot/Processed")], gmail.LabeledMessages);
+    }
+
+    [Fact]
+    public async Task PollInboxAsync_SendsSecondAcknowledgementInSameThread_WhenCustomerReplies()
+    {
+        var gmail = new FakeGmailClient(["m1"]);
+        gmail.Messages["m1"] = CreateMessage("m1", "t1", "customer@example.com", "Help needed");
+
+        var events = new FakeEventRepository();
+        var tickets = new FakeTicketRepository();
+        var messages = new FakeMessageRepository();
+        var sut = CreateService(gmail, events, tickets, messages);
+
+        Assert.Equal(1, await sut.PollInboxAsync(CancellationToken.None));
+
+        var gmail2 = new FakeGmailClient(["m2"]);
+        gmail2.Messages["m2"] = CreateMessage("m2", "t1", "customer@example.com", "Re: Help needed");
+        var sut2 = CreateService(gmail2, events, tickets, messages);
+
+        Assert.Equal(1, await sut2.PollInboxAsync(CancellationToken.None));
+
+        Assert.Single(tickets.Tickets);
+        Assert.Single(gmail2.SentReplies);
+        Assert.Equal("t1", gmail2.SentReplies[0].ThreadId);
+        Assert.Equal("Re: Help needed", gmail2.SentReplies[0].Subject);
+        Assert.Equal(4, messages.Saved.Count);
+        Assert.All(messages.Saved, m => Assert.Equal("ticket-1", m.TicketId));
+        Assert.Equal(EventStatus.Processed, events.Events["m2"].Status);
+    }
+
+    [Fact]
+    public async Task PollInboxAsync_SkipsMessageSentByDemoAccount()
+    {
+        var gmail = new FakeGmailClient(["self1"]);
+        gmail.Messages["self1"] = CreateMessage(
+            "self1", "t-self", FakeGmailClient.OwnAddress, "Self test", labelIds: ["SENT", "INBOX"]);
+
+        var events = new FakeEventRepository();
+        var tickets = new FakeTicketRepository();
+        var messages = new FakeMessageRepository();
+        var sut = CreateService(gmail, events, tickets, messages);
+
+        var processed = await sut.PollInboxAsync(CancellationToken.None);
+
+        Assert.Equal(0, processed);
+        Assert.Empty(gmail.SentReplies);
+        Assert.Empty(messages.Saved);
+        Assert.Equal(EventStatus.Skipped, events.Events["self1"].Status);
+        Assert.Equal("sent by us", events.Events["self1"].Error);
+        Assert.Equal([("self1", "Bot/Processed")], gmail.LabeledMessages);
     }
 
     [Fact]
@@ -101,8 +156,11 @@ public sealed class InboxPollingServiceTests
         var processed = await sut.PollInboxAsync(CancellationToken.None);
 
         Assert.Equal(1, processed);
-        Assert.Single(messages.Saved);
+        Assert.Equal(2, messages.Saved.Count);
         Assert.Equal("good2", messages.Saved[0].GmailMessageId);
+        Assert.Equal(MessageDirection.In, messages.Saved[0].Direction);
+        Assert.Equal(MessageDirection.Out, messages.Saved[1].Direction);
+        Assert.Equal(messages.Saved[0].TicketId, messages.Saved[1].TicketId);
         Assert.Equal(EventStatus.Failed, events.Events["bad1"].Status);
         Assert.Equal(EventStatus.Processed, events.Events["good2"].Status);
         Assert.Equal([("good2", "Bot/Processed")], gmail.LabeledMessages);
@@ -271,8 +329,14 @@ public sealed class InboxPollingServiceTests
 
     private sealed class FakeGmailClient(IReadOnlyList<string> messageIds) : IGmailClient
     {
+        public const string OwnAddress = "demo-support@example.com";
+
         public Dictionary<string, Message> Messages { get; } = [];
         public List<(string MessageId, string Label)> LabeledMessages { get; } = [];
+        public List<(string ThreadId, string To, string Subject, string Body, string? InReplyTo)> SentReplies { get; } = [];
+
+        public Task<string> GetOwnEmailAddressAsync(CancellationToken ct = default)
+            => Task.FromResult(OwnAddress);
 
         public Task<IReadOnlyList<string>> GetNewMessageIdsAsync(string query = "is:unread", int maxResults = 20, CancellationToken ct = default)
             => Task.FromResult(messageIds);
@@ -286,9 +350,18 @@ public sealed class InboxPollingServiceTests
             return Task.CompletedTask;
         }
 
+        public Task<Message> SendReplyAsync(string threadId, string to, string subject, string body, string? inReplyToMessageId = null, CancellationToken ct = default)
+        {
+            SentReplies.Add((threadId, to, subject, body, inReplyToMessageId));
+            return Task.FromResult(new Message
+            {
+                Id = $"sent-{SentReplies.Count}",
+                ThreadId = threadId
+            });
+        }
+
         public Task<IReadOnlyList<Label>> GetLabelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
         public Task<Google.Apis.Gmail.v1.Data.Thread> GetThreadAsync(string threadId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<bool> IsEscalatedAsync(string messageId, string escalatedLabelName = "Escalated", CancellationToken ct = default) => throw new NotImplementedException();
-        public Task<Message> SendReplyAsync(string threadId, string to, string subject, string body, string? inReplyToMessageId = null, CancellationToken ct = default) => throw new NotImplementedException();
     }
 }

@@ -26,6 +26,12 @@ public sealed class GmailClient(GmailService gmailService) : IGmailClient
         return response.Labels?.ToList() ?? [];
     }
 
+    public async Task<string> GetOwnEmailAddressAsync(CancellationToken ct = default)
+    {
+        var profile = await gmailService.Users.GetProfile(UserId).ExecuteAsync(ct);
+        return profile.EmailAddress ?? string.Empty;
+    }
+
     public async Task<Message> GetMessageAsync(string messageId, CancellationToken ct = default)
     {
         return await gmailService.Users.Messages.Get(UserId, messageId).ExecuteAsync(ct);
@@ -64,6 +70,7 @@ public sealed class GmailClient(GmailService gmailService) : IGmailClient
         var sb = new StringBuilder();
         sb.Append($"To: {to}\r\n");
         sb.Append($"Subject: {subject}\r\n");
+        sb.Append("Auto-Submitted: auto-replied\r\n");
         sb.Append("Content-Type: text/plain; charset=utf-8\r\n");
 
         if (!string.IsNullOrWhiteSpace(inReplyToMessageId))

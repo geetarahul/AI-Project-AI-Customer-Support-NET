@@ -5,4 +5,8 @@
     <ProjectReference Include="..\AISupportBot.Infrastructure\AISupportBot.Infrastructure.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="knowledge-base\**\*.md" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

@@ -1,3 +1,4 @@
+using AISupportBot.Application.Common.Guards;
 using AISupportBot.Application.Common.Interfaces;
 using AISupportBot.Infrastructure.Mongo.Documents;
 using AISupportBot.Infrastructure.Mongo.Repositories;
@@ -20,6 +21,8 @@ public sealed class InboxPollingService(
     private const string SpamLabelIdKey = "InboxPolling:SpamLabelId";
     private const string UnprocessedQueryTemplateKey = "InboxPolling:UnprocessedQueryTemplate";
     private const string NoReplyTokensKey = "InboxPolling:NoReplyTokens";
+    private const string AcknowledgementBody =
+        "Thank you for contacting support. We have received your message and will get back to you shortly.";
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -72,10 +75,12 @@ public sealed class InboxPollingService(
 
             logger.LogInformation("Found {Count} new message(s) to process.", messageIds.Count);
 
+            var ownAddress = await gmailClient.GetOwnEmailAddressAsync(ct);
+
             var processedCount = 0;
             foreach (var messageId in messageIds)
             {
-                if (await HandleMessageAsync(gmailClient, messageId, processedLabel, spamLabelId, noReplyTokens, ct))
+                if (await HandleMessageAsync(gmailClient, messageId, ownAddress, processedLabel, spamLabelId, noReplyTokens, ct))
                 {
                     processedCount++;
                 }
@@ -97,6 +102,7 @@ public sealed class InboxPollingService(
     private async Task<bool> HandleMessageAsync(
         IGmailClient gmailClient,
         string messageId,
+        string ownAddress,
         string processedLabel,
         string spamLabelId,
         IReadOnlyList<string> noReplyTokens,
@@ -127,10 +133,20 @@ public sealed class InboxPollingService(
                 return false;
             }
 
+            var skipReason = ReplyGuard.GetSkipReason(message, ownAddress);
+            if (skipReason is not null)
+            {
+                await eventRepository.MarkStatusAsync(messageId, EventStatus.Skipped, error: skipReason, ct);
+                await gmailClient.AddLabelAsync(messageId, processedLabel, ct);
+                logger.LogInformation("Skipping message {MessageId}: {Reason}.", messageId, skipReason);
+                return false;
+            }
+
             var headers = message.Payload?.Headers;
             var from = GetHeader(headers, "From") ?? "unknown";
             var replyTo = GetHeader(headers, "Reply-To");
             var subject = GetHeader(headers, "Subject") ?? "(no subject)";
+            var rfcMessageId = GetHeader(headers, "Message-ID");
             var canReply = !IsNoReplySender(replyTo ?? from, noReplyTokens);
 
             if (!canReply)
@@ -163,6 +179,30 @@ public sealed class InboxPollingService(
                     FromAddress = from,
                     Body = message.Snippet ?? string.Empty,
                     CreatedAt = receivedAtUtc
+                },
+                ct);
+
+            var replySubject = subject.StartsWith("Re:", StringComparison.OrdinalIgnoreCase)
+                ? subject
+                : $"Re: {subject}";
+
+            var sentMessage = await gmailClient.SendReplyAsync(
+                threadId: threadId,
+                to: replyTo ?? from,
+                subject: replySubject,
+                body: AcknowledgementBody,
+                inReplyToMessageId: rfcMessageId,
+                ct: ct);
+
+            await messageRepository.UpsertAsync(
+                new MessageDocument
+                {
+                    TicketId = ticket.Id!,
+                    GmailMessageId = sentMessage.Id,
+                    Direction = MessageDirection.Out,
+                    FromAddress = ownAddress,
+                    Body = AcknowledgementBody,
+                    CreatedAt = DateTimeOffset.UtcNow
                 },
                 ct);
 
