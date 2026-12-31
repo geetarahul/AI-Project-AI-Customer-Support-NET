@@ -433,3 +433,5 @@ FodyWeavers.xsd
 
 # VS Code workspace files
 *.code-workspace
+
+eval-report.json
