@@ -18,13 +18,13 @@ public static class ConfigurationExtensions
             .ValidateDataAnnotations()
             .ValidateOnStart();
 
-        // Temporarily disabled until AiSettings and DashboardSettings are used
-        // services
-        //     .AddOptions<AiSettings>()
-        //     .BindConfiguration(AiSettings.SectionName)
-        //     .ValidateDataAnnotations()
-        //     .ValidateOnStart();
+        services
+            .AddOptions<AiSettings>()
+            .BindConfiguration(AiSettings.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
 
+        // Temporarily disabled until DashboardSettings is used
         // services
         //     .AddOptions<DashboardSettings>()
         //     .BindConfiguration(DashboardSettings.SectionName)

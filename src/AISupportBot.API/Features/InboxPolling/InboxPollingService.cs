@@ -1,8 +1,9 @@
+using AISupportBot.API.AI;
+using AISupportBot.API.AI.Schema;
 using AISupportBot.Application.Common.Guards;
 using AISupportBot.Application.Common.Interfaces;
 using AISupportBot.Infrastructure.Mongo.Documents;
 using AISupportBot.Infrastructure.Mongo.Repositories;
-using Google.Apis.Gmail.v1.Data;
 
 namespace AISupportBot.API.Features.InboxPolling;
 
@@ -12,6 +13,7 @@ public sealed class InboxPollingService(
     ITicketRepository ticketRepository,
     IMessageRepository messageRepository,
     ISettingsHandler settingsHandler,
+    ISupportDecider supportDecider,
     ILogger<InboxPollingService> logger) : BackgroundService
 {
     private const string ProcessedLabelKey = "InboxPolling:ProcessedLabel";
@@ -21,8 +23,8 @@ public sealed class InboxPollingService(
     private const string SpamLabelIdKey = "InboxPolling:SpamLabelId";
     private const string UnprocessedQueryTemplateKey = "InboxPolling:UnprocessedQueryTemplate";
     private const string NoReplyTokensKey = "InboxPolling:NoReplyTokens";
-    private const string AcknowledgementBody =
-        "Thank you for contacting support. We have received your message and will get back to you shortly.";
+    private const string EscalatedLabel = "Escalated";
+    private const int MaxAttempts = 3;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -108,6 +110,7 @@ public sealed class InboxPollingService(
         IReadOnlyList<string> noReplyTokens,
         CancellationToken ct)
     {
+        var attempts = 0;
         try
         {
             var existingEvent = await eventRepository.GetByGmailMessageIdAsync(messageId, ct);
@@ -121,7 +124,8 @@ public sealed class InboxPollingService(
                 return false;
             }
 
-            await eventRepository.BeginProcessingAsync(messageId, ct);
+            var currentEvent = await eventRepository.BeginProcessingAsync(messageId, ct);
+            attempts = currentEvent.Attempts;
 
             var message = await gmailClient.GetMessageAsync(messageId, ct);
 
@@ -143,10 +147,10 @@ public sealed class InboxPollingService(
             }
 
             var headers = message.Payload?.Headers;
-            var from = GetHeader(headers, "From") ?? "unknown";
-            var replyTo = GetHeader(headers, "Reply-To");
-            var subject = GetHeader(headers, "Subject") ?? "(no subject)";
-            var rfcMessageId = GetHeader(headers, "Message-ID");
+            var from = GmailMessageHelper.GetHeader(headers, "From") ?? "unknown";
+            var replyTo = GmailMessageHelper.GetHeader(headers, "Reply-To");
+            var subject = GmailMessageHelper.GetHeader(headers, "Subject") ?? "(no subject)";
+            var rfcMessageId = GmailMessageHelper.GetHeader(headers, "Message-ID");
             var canReply = !IsNoReplySender(replyTo ?? from, noReplyTokens);
 
             if (!canReply)
@@ -162,6 +166,8 @@ public sealed class InboxPollingService(
                 : DateTimeOffset.UtcNow;
 
             var threadId = message.ThreadId ?? message.Id;
+            var body = GmailMessageHelper.GetBody(message);
+            var hasAttachments = GmailMessageHelper.HasAttachments(message);
 
             var ticket = await ticketRepository.UpsertByThreadAsync(
                 gmailThreadId: threadId,
@@ -177,10 +183,23 @@ public sealed class InboxPollingService(
                     GmailMessageId = message.Id,
                     Direction = MessageDirection.In,
                     FromAddress = from,
-                    Body = message.Snippet ?? string.Empty,
+                    Body = body,
                     CreatedAt = receivedAtUtc
                 },
                 ct);
+
+            var thread = await gmailClient.GetThreadAsync(threadId, ct);
+            if (await GmailMessageHelper.IsThreadEscalatedAsync(gmailClient, thread, EscalatedLabel, ct))
+            {
+                // A colleague owns this thread until they remove the Escalated label.
+                await eventRepository.MarkStatusAsync(messageId, EventStatus.Skipped, error: "thread is escalated", ct);
+                await gmailClient.AddLabelAsync(messageId, processedLabel, ct);
+                logger.LogInformation("Skipping message {MessageId}: thread {ThreadId} is escalated.", messageId, threadId);
+                return false;
+            }
+
+            var formattedThread = GmailMessageHelper.FormatThread(thread, ownAddress);
+            var decision = await supportDecider.DecideAsync(formattedThread, hasAttachments, ct);
 
             var replySubject = subject.StartsWith("Re:", StringComparison.OrdinalIgnoreCase)
                 ? subject
@@ -190,7 +209,7 @@ public sealed class InboxPollingService(
                 threadId: threadId,
                 to: replyTo ?? from,
                 subject: replySubject,
-                body: AcknowledgementBody,
+                body: decision.Reply,
                 inReplyToMessageId: rfcMessageId,
                 ct: ct);
 
@@ -201,20 +220,31 @@ public sealed class InboxPollingService(
                     GmailMessageId = sentMessage.Id,
                     Direction = MessageDirection.Out,
                     FromAddress = ownAddress,
-                    Body = AcknowledgementBody,
+                    Body = decision.Reply,
                     CreatedAt = DateTimeOffset.UtcNow
                 },
                 ct);
+
+            if (decision.Action == AgentAction.Escalate)
+            {
+                await gmailClient.AddLabelAsync(messageId, EscalatedLabel, ct);
+                await ticketRepository.UpdateStatusAsync(ticket.Id!, TicketStatus.Escalated, decision.ProposedAction, ct);
+            }
+            else
+            {
+                await ticketRepository.UpdateStatusAsync(ticket.Id!, TicketStatus.Answered, ct: ct);
+            }
 
             await eventRepository.MarkStatusAsync(messageId, EventStatus.Processed, error: null, ct);
             await gmailClient.AddLabelAsync(messageId, processedLabel, ct);
 
             logger.LogInformation(
-                "Processed message {MessageId} into ticket {TicketId} from {From} and labeled as '{Label}'.",
+                "Processed message {MessageId} into ticket {TicketId} (Action: {Action}, Section: {Section}, Reason: {Reason}).",
                 messageId,
                 ticket.Id,
-                from,
-                processedLabel);
+                decision.Action,
+                decision.Section,
+                decision.Reason);
 
             return true;
         }
@@ -225,7 +255,27 @@ public sealed class InboxPollingService(
         catch (Exception ex)
         {
             await TryMarkEventFailedAsync(messageId, ex.Message, ct);
-            logger.LogError(ex, "Failed to handle message {MessageId}. It will be retried on the next poll.", messageId);
+
+            if (attempts >= MaxAttempts)
+            {
+                await TryAddLabelAsync(gmailClient, messageId, processedLabel, ct);
+                logger.LogError(
+                    ex,
+                    "Failed to handle message {MessageId} after {Attempts} attempts. Labeled as '{Label}' to stop retrying.",
+                    messageId,
+                    attempts,
+                    processedLabel);
+            }
+            else
+            {
+                logger.LogError(
+                    ex,
+                    "Failed to handle message {MessageId} (attempt {Attempts}/{MaxAttempts}). It will be retried on the next poll.",
+                    messageId,
+                    attempts,
+                    MaxAttempts);
+            }
+
             return false;
         }
     }
@@ -242,8 +292,17 @@ public sealed class InboxPollingService(
         }
     }
 
-    private static string? GetHeader(IList<MessagePartHeader>? headers, string name)
-        => headers?.FirstOrDefault(h => string.Equals(h.Name, name, StringComparison.OrdinalIgnoreCase))?.Value;
+    private async Task TryAddLabelAsync(IGmailClient gmailClient, string messageId, string label, CancellationToken ct)
+    {
+        try
+        {
+            await gmailClient.AddLabelAsync(messageId, label, ct);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to add label '{Label}' to message {MessageId}.", label, messageId);
+        }
+    }
 
     public static bool IsNoReplySender(string sender, IReadOnlyList<string> noReplyTokens)
         => noReplyTokens.Any(token => sender.Contains(token, StringComparison.OrdinalIgnoreCase));

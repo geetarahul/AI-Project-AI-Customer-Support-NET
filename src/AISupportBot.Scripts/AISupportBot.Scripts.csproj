@@ -7,6 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\AISupportBot.API\AISupportBot.API.csproj" />
     <ProjectReference Include="..\AISupportBot.Application\AISupportBot.Application.csproj" />
     <ProjectReference Include="..\AISupportBot.Infrastructure\AISupportBot.Infrastructure.csproj" />
   </ItemGroup>

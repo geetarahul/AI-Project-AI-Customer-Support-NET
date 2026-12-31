@@ -1,3 +1,4 @@
+using AISupportBot.API.AI;
 using AISupportBot.API.Extensions;
 using AISupportBot.API.Features.Health;
 using AISupportBot.API.Features.InboxPolling;
@@ -16,6 +17,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddAppSettings();
 builder.Services.AddGmailClient();
 builder.Services.AddMongoPersistence();
+builder.Services.AddAiServices();
 builder.Services.AddSingleton<InboxPollingService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<InboxPollingService>());
 builder.Services.AddHealthChecks();
