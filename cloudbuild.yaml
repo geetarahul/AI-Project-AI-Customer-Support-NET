@@ -1,0 +1,62 @@
+# One-click Deploy Pipeline (100% Terraform for GCP + Kubernetes)
+# Run manually from repo root:
+#   gcloud builds submit --config cloudbuild.yaml .
+# Or attach to a Cloud Build Trigger in GCP Console for true 1-click deploys.
+#
+# IMPORTANT: Before running in Cloud Build, create a GCS state bucket and
+# uncomment `backend "gcs"` in terraform/versions.tf so state persists across runs.
+substitutions:
+  _PROJECT_ID: loyal-mason-518511-d4
+  _REGION: asia-south1
+  _REPO: ai-support-repo
+  _IMAGE_NAME: aisupport-api
+  _TAG: v1
+
+steps:
+  # 1. Provision GCP infrastructure first (APIs, VM, Firewall, Secrets, Registry, GKE, IAM)
+  - id: terraform-infra
+    name: hashicorp/terraform:1.9
+    dir: terraform
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        terraform init
+        terraform apply -auto-approve \
+          -target=google_project_service.services \
+          -target=google_compute_instance.mongo_vm \
+          -target=google_compute_firewall.allow_gke_to_mongo \
+          -target=google_secret_manager_secret.app_secrets \
+          -target=google_artifact_registry_repository.docker_repo \
+          -target=google_container_cluster.autopilot \
+          -target=google_project_iam_member.secret_accessor
+
+  # 2. Build the .NET 10 Docker image
+  - id: docker-build
+    name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/${_IMAGE_NAME}:${_TAG}
+      - .
+
+  # 3. Push image to Artifact Registry
+  - id: docker-push
+    name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - ${_REGION}-docker.pkg.dev/${_PROJECT_ID}/${_REPO}/${_IMAGE_NAME}:${_TAG}
+
+  # 4. Deploy Kubernetes workloads with Terraform (Namespace, ConfigMap, Deployment, Service)
+  - id: terraform-k8s
+    name: hashicorp/terraform:1.9
+    dir: terraform
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        terraform init
+        terraform apply -auto-approve
+
+options:
+  logging: CLOUD_LOGGING_ONLY

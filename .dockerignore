@@ -1,0 +1,12 @@
+bin/
+obj/
+publish/
+.git/
+.vs/
+.vscode/
+.env
+.env.*
+credentials.json
+tests/
+eval-report.json
+k8s/

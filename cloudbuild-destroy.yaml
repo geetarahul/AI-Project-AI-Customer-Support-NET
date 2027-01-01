@@ -1,0 +1,16 @@
+# One-click Destroy Pipeline (tears down all Terraform-managed GCP resources)
+# Run manually from repo root when done testing to stop billing:
+#   gcloud builds submit --config cloudbuild-destroy.yaml .
+steps:
+  - id: terraform-destroy
+    name: hashicorp/terraform:1.9
+    dir: terraform
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        terraform init
+        terraform destroy -auto-approve
+
+options:
+  logging: CLOUD_LOGGING_ONLY
